@@ -1,0 +1,117 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: autocalyst-postgres
+    environment:
+      POSTGRES_USER: autocalyst
+      POSTGRES_PASSWORD: autocalyst_dev_password
+      POSTGRES_DB: autocalyst
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./migrations:/migrations
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U autocalyst"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: autocalyst-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  event-store:
+    build:
+      context: ./services/event-store
+      dockerfile: Dockerfile
+    container_name: autocalyst-event-store
+    environment:
+      DATABASE_URL: postgresql://autocalyst:autocalyst_dev_password@postgres:5432/autocalyst
+      REDIS_URL: redis://redis:6379
+    ports:
+      - "8001:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  dnc-manager:
+    build:
+      context: ./services/dnc-manager
+      dockerfile: Dockerfile
+    container_name: autocalyst-dnc-manager
+    environment:
+      DATABASE_URL: postgresql://autocalyst:autocalyst_dev_password@postgres:5432/autocalyst
+      REDIS_URL: redis://redis:6379
+    ports:
+      - "8002:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  lead-queue:
+    build:
+      context: ./services/lead-queue
+      dockerfile: Dockerfile
+    container_name: autocalyst-lead-queue
+    environment:
+      DATABASE_URL: postgresql://autocalyst:autocalyst_dev_password@postgres:5432/autocalyst
+      REDIS_URL: redis://redis:6379
+      DNC_MANAGER_URL: http://dnc-manager:8000
+      ORCHESTRATOR_URL: http://orchestrator:8000
+    ports:
+      - "8003:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      dnc-manager:
+        condition: service_started
+
+  orchestrator:
+    build:
+      context: ./services/orchestrator
+      dockerfile: Dockerfile
+    container_name: autocalyst-orchestrator
+    environment:
+      DATABASE_URL: postgresql://autocalyst:autocalyst_dev_password@postgres:5432/autocalyst
+      REDIS_URL: redis://redis:6379
+      EVENT_STORE_URL: http://event-store:8000
+      DNC_MANAGER_URL: http://dnc-manager:8000
+      CALENDAR_API_URL: http://calendar-integration:8000
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4-turbo-preview}
+      OPENAI_TEMPERATURE: ${OPENAI_TEMPERATURE:-0.7}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_PHONE_NUMBER: ${TWILIO_PHONE_NUMBER:-}
+      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:-}
+    ports:
+      - "8004:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      event-store:
+        condition: service_started
+      dnc-manager:
+        condition: service_started
+
+volumes:
+  postgres_data:
+  redis_data:
