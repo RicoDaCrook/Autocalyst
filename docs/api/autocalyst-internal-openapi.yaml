@@ -1,0 +1,709 @@
+openapi: 3.1.0
+info:
+  title: Autocalyst Internal API
+  version: 1.0.0
+  description: |
+    Internal service-to-service APIs for Autocalyst M3.
+
+    **Services:**
+    - Calendar Integration (Google Calendar, Microsoft Outlook)
+    - DNC Manager (Do Not Call list management)
+    - Orchestrator (Call state management, Disclosure enforcement)
+    - Audit Export (Compliance reporting)
+
+    **Authentication:** Bearer token (service-to-service)
+
+    **Compliance:** CR-002 (DNC), CR-003 (Disclosure), CR-004 (48h Lead-Time), CR-006 (Business-Hours)
+  contact:
+    name: Autocalyst Dev Team
+    email: dev@autocalyst.example.com
+
+servers:
+  - url: https://api.autocalyst.internal/api/v1
+    description: Production (Internal)
+  - url: http://localhost:8000/api/v1
+    description: Local Development
+
+security:
+  - bearerAuth: []
+
+paths:
+  /calendar/slots:
+    get:
+      summary: Get available calendar slots
+      description: Returns calendar slots filtered by ≥48h lead-time (CR-004)
+      operationId: getCalendarSlots
+      tags:
+        - Calendar
+      parameters:
+        - name: tenant_id
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+          example: "tenant-abc123"
+        - name: range_start
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+          example: "2025-10-20T10:00:00+02:00"
+        - name: range_end
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+          example: "2025-10-27T18:00:00+02:00"
+        - name: min_lead_time
+          in: query
+          required: false
+          schema:
+            type: string
+            default: "48h"
+          description: Minimum lead time filter (e.g., "48h", "24h")
+      responses:
+        '200':
+          description: List of available slots
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SlotsResponse'
+        '400':
+          description: Invalid parameters
+        '401':
+          description: Unauthorized
+
+  /calendar/book:
+    post:
+      summary: Book calendar appointment
+      description: Creates calendar event with 48h-Rule enforcement (CR-004)
+      operationId: bookAppointment
+      tags:
+        - Calendar
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookingRequest'
+      responses:
+        '200':
+          description: Booking successful or pending sync
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookingResponse'
+        '400':
+          description: Validation error (e.g., <48h without overrideFlag)
+        '401':
+          description: Unauthorized
+        '503':
+          description: Provider API down, fallback to ICS
+
+  /calendar/send_ics:
+    post:
+      summary: Send ICS fallback
+      description: Sends ICS file via SMTP when calendar API is unavailable
+      operationId: sendIcs
+      tags:
+        - Calendar
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IcsRequest'
+      responses:
+        '200':
+          description: ICS sent successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [sent]
+                  T(IcsDelivered):
+                    type: string
+                    format: date-time
+        '401':
+          description: Unauthorized
+
+  /calendar/send_reminder:
+    post:
+      summary: Send appointment reminder
+      description: Sends email or SMS reminder (T-24h or T-2h)
+      operationId: sendReminder
+      tags:
+        - Calendar
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReminderRequest'
+      responses:
+        '200':
+          description: Reminder sent
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [sent]
+                  reminderSentTs:
+                    type: string
+                    format: date-time
+        '401':
+          description: Unauthorized
+
+  /calendar/oauth/authorize:
+    get:
+      summary: OAuth2 authorization redirect
+      description: Redirects to Google/Microsoft OAuth consent screen
+      operationId: oauthAuthorize
+      tags:
+        - Calendar
+      parameters:
+        - name: provider
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [google, microsoft]
+        - name: tenant_id
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '302':
+          description: Redirect to OAuth provider
+        '401':
+          description: Unauthorized
+
+  /calendar/oauth/refresh:
+    post:
+      summary: Refresh OAuth2 access token
+      description: Auto-refresh with backoff (1s, 5s, 15s), alerts on 2 failures
+      operationId: oauthRefresh
+      tags:
+        - Calendar
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                tenant_id:
+                  type: string
+                  format: uuid
+                provider:
+                  type: string
+                  enum: [google, microsoft]
+      responses:
+        '200':
+          description: Token refreshed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  access_token:
+                    type: string
+                  expires_at:
+                    type: string
+                    format: date-time
+        '401':
+          description: Refresh token expired
+
+  /dnc/check:
+    get:
+      summary: Check DNC list
+      description: Pre-dial DNC check (CR-002, 100% coverage)
+      operationId: dncCheck
+      tags:
+        - DNC
+      parameters:
+        - name: phone_number
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: '^\+[1-9]\d{1,14}$'
+          example: "+4930123456789"
+        - name: tenant_id
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: DNC check result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DncCheckResponse'
+        '401':
+          description: Unauthorized
+
+  /dnc/optout:
+    post:
+      summary: Register opt-out
+      description: Updates DNC list after opt-out intent (NFR-004, P95 <5 min)
+      operationId: dncOptOut
+      tags:
+        - DNC
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OptOutRequest'
+      responses:
+        '200':
+          description: Opt-out registered
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [opted_out]
+                  dncUpdateConfirmedTs:
+                    type: string
+                    format: date-time
+        '401':
+          description: Unauthorized
+
+  /calls/{call_id}/disclosure:
+    post:
+      summary: Mark disclosure given
+      description: Enforces KI-Disclosure (TCK-018, CR-003, 100% coverage)
+      operationId: markDisclosure
+      tags:
+        - Calls
+      parameters:
+        - name: call_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Disclosure flag set
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [disclosure_given]
+                  disclosure_given_ts:
+                    type: string
+                    format: date-time
+        '401':
+          description: Unauthorized
+        '404':
+          description: Call not found
+
+  /audit/export:
+    get:
+      summary: Export compliance audit data
+      description: Returns daily compliance metrics (CR-002/003/004/006)
+      operationId: auditExport
+      tags:
+        - Audit
+      parameters:
+        - name: start_date
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+          example: "2025-10-01"
+        - name: end_date
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+          example: "2025-10-31"
+        - name: tenant_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Audit data CSV
+          content:
+            text/csv:
+              schema:
+                type: string
+        '401':
+          description: Unauthorized
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Service-to-service JWT token with tenant_id claim
+
+  schemas:
+    Slot:
+      type: object
+      properties:
+        start:
+          type: string
+          format: date-time
+          example: "2025-10-22T10:00:00+02:00"
+        end:
+          type: string
+          format: date-time
+          example: "2025-10-22T11:00:00+02:00"
+        source:
+          type: string
+          enum: [google, microsoft]
+        tz:
+          type: string
+          example: "Europe/Berlin"
+      required:
+        - start
+        - end
+        - source
+        - tz
+
+    SlotsResponse:
+      type: object
+      properties:
+        slots:
+          type: array
+          items:
+            $ref: '#/components/schemas/Slot'
+        total:
+          type: integer
+        filtered_48h:
+          type: integer
+          description: Count of slots filtered out due to <48h lead-time
+      required:
+        - slots
+        - total
+        - filtered_48h
+
+    BookingRequest:
+      type: object
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+        lead_id:
+          type: string
+          format: uuid
+        slot_start:
+          type: string
+          format: date-time
+          example: "2025-10-22T10:00:00+02:00"
+        slot_end:
+          type: string
+          format: date-time
+          example: "2025-10-22T11:00:00+02:00"
+        attendee_email:
+          type: string
+          format: email
+        attendee_name:
+          type: string
+        overrideFlag:
+          type: boolean
+          default: false
+          description: Allow <48h booking (requires consentDocumented=true)
+        consentDocumented:
+          type: boolean
+          default: false
+          description: Explicit consent for <48h booking
+      required:
+        - tenant_id
+        - lead_id
+        - slot_start
+        - slot_end
+        - attendee_email
+        - attendee_name
+      example:
+        tenant_id: "tenant-abc123"
+        lead_id: "lead-xyz789"
+        slot_start: "2025-10-22T10:00:00+02:00"
+        slot_end: "2025-10-22T11:00:00+02:00"
+        attendee_email: "lead@example.com"
+        attendee_name: "Max Mustermann"
+        overrideFlag: false
+        consentDocumented: false
+
+    BookingResponse:
+      type: object
+      properties:
+        appointment_id:
+          type: string
+          format: uuid
+        provider:
+          type: string
+          enum: [google, microsoft]
+        provider_event_id:
+          type: string
+          example: "google_event_abc123"
+        status:
+          type: string
+          enum: [BOOKED, BOOKED_PENDING_SYNC]
+          description: BOOKED_PENDING_SYNC indicates API-down fallback
+        T(Booking):
+          type: string
+          format: date-time
+        T(IcsDelivered):
+          type: string
+          format: date-time
+        ics_url:
+          type: string
+          format: uri
+          description: Pre-signed S3 URL (TTL 5 min)
+      required:
+        - appointment_id
+        - status
+        - T(Booking)
+      example:
+        appointment_id: "appt-001"
+        provider: "google"
+        provider_event_id: "google_event_abc123"
+        status: "BOOKED"
+        T(Booking): "2025-10-20T10:17:00.000+02:00"
+        T(IcsDelivered): "2025-10-20T10:17:05.123+02:00"
+        ics_url: "https://s3.amazonaws.com/..."
+
+    IcsRequest:
+      type: object
+      properties:
+        appointment_id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        attendee_email:
+          type: string
+          format: email
+        slot_start:
+          type: string
+          format: date-time
+        slot_end:
+          type: string
+          format: date-time
+      required:
+        - appointment_id
+        - tenant_id
+        - attendee_email
+        - slot_start
+        - slot_end
+
+    ReminderRequest:
+      type: object
+      properties:
+        appointment_id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [email, sms]
+        offset_hours:
+          type: integer
+          enum: [24, 2]
+          description: T-24h or T-2h
+      required:
+        - appointment_id
+        - type
+        - offset_hours
+
+    DncCheckResponse:
+      type: object
+      properties:
+        opted_out:
+          type: boolean
+        opt_out_ts:
+          type: string
+          format: date-time
+          nullable: true
+        source:
+          type: string
+          enum: [call, manual]
+          description: Origin of opt-out (in-call or manual admin)
+      required:
+        - opted_out
+      example:
+        opted_out: false
+        opt_out_ts: null
+        source: null
+
+    OptOutRequest:
+      type: object
+      properties:
+        phone_number:
+          type: string
+          pattern: '^\+[1-9]\d{1,14}$'
+        tenant_id:
+          type: string
+          format: uuid
+        opt_out_call_id:
+          type: string
+          format: uuid
+          description: Call where opt-out was detected
+        opt_out_ts:
+          type: string
+          format: date-time
+      required:
+        - phone_number
+        - tenant_id
+        - opt_out_call_id
+        - opt_out_ts
+      example:
+        phone_number: "+4930123456789"
+        tenant_id: "tenant-abc123"
+        opt_out_call_id: "call-xyz123"
+        opt_out_ts: "2025-10-20T10:16:00.000+02:00"
+
+    EventMeta:
+      type: object
+      description: Core event metadata (aligns with event-schema-v1.md)
+      properties:
+        event_id:
+          type: string
+          format: uuid
+        timestamp:
+          type: string
+          format: date-time
+        tenant_id:
+          type: string
+          format: uuid
+        lead_id:
+          type: string
+          format: uuid
+        campaign_id:
+          type: string
+          format: uuid
+        phone_number:
+          type: string
+          pattern: '^\+[1-9]\d{1,14}$'
+        attempt:
+          type: integer
+          minimum: 1
+          maximum: 3
+        outcome:
+          type: string
+          enum:
+            - CONNECTED_QUALIFIED_BOOKED
+            - CONNECTED_QUALIFIED_CALLBACK
+            - CONNECTED_DISQUALIFIED
+            - VOICEMAIL
+            - NO_ANSWER
+            - BUSY
+            - OPT_OUT
+            - CALL_BACK_LATER
+            - TECHNICAL_FAILURE
+            - DNC_BLOCKED
+        T(CallStart):
+          type: string
+          format: date-time
+          nullable: true
+        T(FirstConnected):
+          type: string
+          format: date-time
+          nullable: true
+        call_duration_sec:
+          type: integer
+          nullable: true
+        disclosureFlag:
+          type: boolean
+          nullable: true
+        dncCheckTs:
+          type: string
+          format: date-time
+        optOutTs:
+          type: string
+          format: date-time
+          nullable: true
+        dncUpdateConfirmedTs:
+          type: string
+          format: date-time
+          nullable: true
+        leadIngestionTs:
+          type: string
+          format: date-time
+        leadTimezone:
+          type: string
+          example: "Europe/Berlin"
+        appointment_id:
+          type: string
+          format: uuid
+          nullable: true
+        slot_start:
+          type: string
+          format: date-time
+          nullable: true
+          description: Appointment start time (mandatory for CONNECTED_QUALIFIED_BOOKED)
+        slot_end:
+          type: string
+          format: date-time
+          nullable: true
+          description: Appointment end time (mandatory for CONNECTED_QUALIFIED_BOOKED)
+        T(Booking):
+          type: string
+          format: date-time
+          nullable: true
+        T(IcsDelivered):
+          type: string
+          format: date-time
+          nullable: true
+        T(EventCreated):
+          type: string
+          format: date-time
+          nullable: true
+        T(EventAccepted):
+          type: string
+          format: date-time
+          nullable: true
+        overrideFlag:
+          type: boolean
+          nullable: true
+        consentDocumented:
+          type: boolean
+          nullable: true
+        provider:
+          type: string
+          enum: [google, microsoft]
+          nullable: true
+        provider_event_id:
+          type: string
+          nullable: true
+      required:
+        - event_id
+        - timestamp
+        - tenant_id
+        - lead_id
+        - campaign_id
+        - phone_number
+        - attempt
+        - outcome
+        - dncCheckTs
+        - leadIngestionTs
+        - leadTimezone

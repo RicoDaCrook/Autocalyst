@@ -1,0 +1,111 @@
+{
+  "info": {
+    "name": "Autocalyst Internal API - M3",
+    "description": "Test collection for Calendar, DNC, and Orchestrator APIs",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [{"key": "token", "value": "{{SERVICE_TOKEN}}", "type": "string"}]
+  },
+  "variable": [
+    {"key": "BASE_URL", "value": "http://localhost:8000/api/v1"},
+    {"key": "TENANT_ID", "value": "tenant-abc123"},
+    {"key": "LEAD_ID", "value": "lead-xyz789"}
+  ],
+  "item": [
+    {
+      "name": "Calendar",
+      "item": [
+        {
+          "name": "Get Available Slots",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{BASE_URL}}/calendar/slots?tenant_id={{TENANT_ID}}&range_start=2025-10-20T10:00:00+02:00&range_end=2025-10-27T18:00:00+02:00&min_lead_time=48h",
+              "host": ["{{BASE_URL}}"],
+              "path": ["calendar", "slots"],
+              "query": [
+                {"key": "tenant_id", "value": "{{TENANT_ID}}"},
+                {"key": "range_start", "value": "2025-10-20T10:00:00+02:00"},
+                {"key": "range_end", "value": "2025-10-27T18:00:00+02:00"},
+                {"key": "min_lead_time", "value": "48h"}
+              ]
+            }
+          }
+        },
+        {
+          "name": "Book Appointment",
+          "request": {
+            "method": "POST",
+            "header": [{"key": "Content-Type", "value": "application/json"}],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tenant_id\": \"{{TENANT_ID}}\",\n  \"lead_id\": \"{{LEAD_ID}}\",\n  \"slot_start\": \"2025-10-22T10:00:00+02:00\",\n  \"slot_end\": \"2025-10-22T11:00:00+02:00\",\n  \"attendee_email\": \"lead@example.com\",\n  \"attendee_name\": \"Max Mustermann\",\n  \"overrideFlag\": false,\n  \"consentDocumented\": false\n}"
+            },
+            "url": {
+              "raw": "{{BASE_URL}}/calendar/book",
+              "host": ["{{BASE_URL}}"],
+              "path": ["calendar", "book"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "DNC",
+      "item": [
+        {
+          "name": "Check DNC Status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{BASE_URL}}/dnc/check?phone_number=+4930123456789&tenant_id={{TENANT_ID}}",
+              "host": ["{{BASE_URL}}"],
+              "path": ["dnc", "check"],
+              "query": [
+                {"key": "phone_number", "value": "+4930123456789"},
+                {"key": "tenant_id", "value": "{{TENANT_ID}}"}
+              ]
+            }
+          }
+        },
+        {
+          "name": "Register Opt-Out",
+          "request": {
+            "method": "POST",
+            "header": [{"key": "Content-Type", "value": "application/json"}],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone_number\": \"+4930123456789\",\n  \"tenant_id\": \"{{TENANT_ID}}\",\n  \"opt_out_call_id\": \"call-xyz123\",\n  \"opt_out_ts\": \"2025-10-20T10:16:00.000+02:00\"\n}"
+            },
+            "url": {
+              "raw": "{{BASE_URL}}/dnc/optout",
+              "host": ["{{BASE_URL}}"],
+              "path": ["dnc", "optout"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Calls",
+      "item": [
+        {
+          "name": "Mark Disclosure Given",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{BASE_URL}}/calls/{{CALL_ID}}/disclosure",
+              "host": ["{{BASE_URL}}"],
+              "path": ["calls", "{{CALL_ID}}", "disclosure"]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

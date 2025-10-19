@@ -1,0 +1,266 @@
+groups:
+  - name: compliance_guardrails
+    interval: 60s
+    rules:
+      # CR-002: DNC Coverage 100%
+      - alert: DNCCheckCoverageBelow100Percent
+        expr: |
+          (
+            count(events{outcome!="DNC_BLOCKED", dncCheckTs=""})
+            /
+            count(events{outcome!="DNC_BLOCKED"})
+          ) > 0
+        for: 5m
+        labels:
+          severity: critical
+          compliance: CR-002
+        annotations:
+          summary: "DNC Check coverage below 100%"
+          description: "{{ $value | humanizePercentage }} of calls lack DNC check (CR-002 violation). Target: 0%"
+          runbook_url: "https://docs.autocalyst.internal/compliance/cr-002"
+
+      # CR-003: KI-Disclosure Coverage ≥99.9%
+      - alert: DisclosureMissRateExceeded
+        expr: |
+          (
+            count(events{outcome=~"CONNECTED_QUALIFIED_BOOKED|CONNECTED_DISQUALIFIED|CONNECTED_QUALIFIED_CALLBACK", disclosureFlag="false"})
+            /
+            count(events{outcome=~"CONNECTED_QUALIFIED_BOOKED|CONNECTED_DISQUALIFIED|CONNECTED_QUALIFIED_CALLBACK"})
+          ) > 0.001
+        for: 10m
+        labels:
+          severity: critical
+          compliance: CR-003
+          ticket: TCK-019
+        annotations:
+          summary: "Disclosure miss rate >0.1% (CR-003 violation)"
+          description: "{{ $value | humanizePercentage }} of CONNECTED calls missing disclosure (Target: ≤0.1%)"
+          runbook_url: "https://docs.autocalyst.internal/compliance/cr-003"
+
+      # CR-004: 48h Lead-Time Compliance ≥98%
+      - alert: Booking48hComplianceBelow98Percent
+        expr: |
+          (
+            count(events{outcome="CONNECTED_QUALIFIED_BOOKED", overrideFlag="false"} and on() (slot_start - T_Booking < 172800))
+            /
+            count(events{outcome="CONNECTED_QUALIFIED_BOOKED", overrideFlag="false"})
+          ) > 0.02
+        for: 15m
+        labels:
+          severity: high
+          compliance: CR-004
+        annotations:
+          summary: "48h booking compliance below 98%"
+          description: "{{ $value | humanizePercentage }} of bookings violate 48h lead-time rule (Target: ≤2%)"
+          runbook_url: "https://docs.autocalyst.internal/compliance/cr-004"
+
+      # CR-006: Business-Hours Violations = 0
+      - alert: CallsOutsideBusinessHours
+        expr: business_hours_violations_total > 0
+        for: 1m
+        labels:
+          severity: critical
+          compliance: CR-006
+        annotations:
+          summary: "Calls outside business hours detected"
+          description: "{{ $value }} calls placed outside Mo-Fr 08:00-18:00 CET/CEST or on public holidays"
+          runbook_url: "https://docs.autocalyst.internal/compliance/cr-006"
+
+  - name: operational_slos
+    interval: 60s
+    rules:
+      # NFR-004: Opt-Out Propagation P95 <5 min
+      - alert: OptOutPropagationLatencyHigh
+        expr: histogram_quantile(0.95, opt_out_propagation_delay_seconds) > 300
+        for: 10m
+        labels:
+          severity: high
+          slo: NFR-004
+        annotations:
+          summary: "Opt-out propagation P95 latency >5 min"
+          description: "P95 latency {{ $value | humanizeDuration }} exceeds SLO (Target: <300s)"
+          runbook_url: "https://docs.autocalyst.internal/slos/nfr-004"
+
+      # Guardrail 1: 48h-Kontaktquote ≥35%
+      - alert: ContactRate48hBelow35Percent
+        expr: |
+          (
+            count(events{outcome=~"CONNECTED_QUALIFIED_BOOKED|CONNECTED_DISQUALIFIED|CONNECTED_QUALIFIED_CALLBACK"} and on() (T_FirstConnected - leadIngestionTs <= 172800))
+            /
+            count(distinct_leads)
+          ) < 0.35
+        for: 1h
+        labels:
+          severity: warning
+          guardrail: GR-001
+        annotations:
+          summary: "48h contact rate below 35%"
+          description: "Contact rate {{ $value | humanizePercentage }} below target range (35-50%)"
+          runbook_url: "https://docs.autocalyst.internal/guardrails/gr-001"
+
+      # Guardrail 4: Opt-Out-Fehlgriffe ≤0.5%
+      - alert: OptOutMissRateHigh
+        expr: |
+          (
+            count(events{outcome="OPT_OUT", T_CallStart!=""})
+            /
+            count(events{T_CallStart!=""})
+          ) > 0.005
+        for: 30m
+        labels:
+          severity: high
+          guardrail: GR-004
+        annotations:
+          summary: "Opt-out miss rate >0.5%"
+          description: "{{ $value | humanizePercentage }} of calls resulted in opt-out (Target: ≤0.5%)"
+          runbook_url: "https://docs.autocalyst.internal/guardrails/gr-004"
+
+  - name: calendar_integration
+    interval: 60s
+    rules:
+      # Booking Success Rate ≥95%
+      - alert: BookingSuccessRateLow
+        expr: calendar_booking_success_rate < 0.95
+        for: 15m
+        labels:
+          severity: high
+          kpi: booking_success
+        annotations:
+          summary: "Calendar booking success rate <95%"
+          description: "Booking success {{ $value | humanizePercentage }} (Target: ≥95%)"
+          runbook_url: "https://docs.autocalyst.internal/kpis/booking-success"
+
+      # ICS Fallback Rate <5%
+      - alert: IcsFallbackRateHigh
+        expr: |
+          (
+            calendar_ics_fallback_total
+            /
+            (calendar_booking_success_total + calendar_ics_fallback_total)
+          ) > 0.05
+        for: 20m
+        labels:
+          severity: warning
+          provider: calendar
+        annotations:
+          summary: "ICS fallback rate >5%"
+          description: "{{ $value | humanizePercentage }} of bookings using fallback (indicates calendar API issues)"
+          runbook_url: "https://docs.autocalyst.internal/runbooks/calendar-api-down"
+
+      # OAuth2 Token Refresh Failures
+      - alert: OAuthTokenRefreshFailures
+        expr: calendar_oauth_refresh_failures_count >= 2
+        for: 5m
+        labels:
+          severity: critical
+          provider: calendar
+        annotations:
+          summary: "OAuth2 token refresh failures for {{ $labels.tenant_id }} ({{ $labels.provider }})"
+          description: "{{ $value }} consecutive refresh failures - tenant may lose calendar access"
+          runbook_url: "https://docs.autocalyst.internal/runbooks/oauth-refresh-failure"
+
+  - name: telephony_slos
+    interval: 60s
+    rules:
+      # NFR-002: Call Setup Latency P95 <1.5s
+      - alert: CallSetupLatencyHigh
+        expr: histogram_quantile(0.95, call_setup_latency_seconds) > 1.5
+        for: 10m
+        labels:
+          severity: high
+          slo: NFR-002
+        annotations:
+          summary: "Call setup latency P95 >1.5s"
+          description: "P95 latency {{ $value | humanizeDuration }} exceeds SLO"
+          runbook_url: "https://docs.autocalyst.internal/slos/nfr-002"
+
+      # NFR-003: Failover <10s
+      - alert: TelephonyFailoverSlow
+        expr: telephony_provider_failover_duration_seconds > 10
+        for: 1m
+        labels:
+          severity: critical
+          slo: NFR-003
+        annotations:
+          summary: "Telephony failover took {{ $value | humanizeDuration }} (Target: <10s)"
+          description: "Provider failover {{ $labels.from_provider }} → {{ $labels.to_provider }} too slow"
+          runbook_url: "https://docs.autocalyst.internal/slos/nfr-003"
+
+      # Provider Failover Spike
+      - alert: TelephonyProviderFailoverSpike
+        expr: rate(telephony_provider_failover_total[5m]) > 5
+        for: 5m
+        labels:
+          severity: warning
+          provider: telephony
+        annotations:
+          summary: "Telephony failover spike detected"
+          description: "{{ $value }} failovers/hour ({{ $labels.from_provider }} → {{ $labels.to_provider }})"
+          runbook_url: "https://docs.autocalyst.internal/runbooks/telephony-failover-spike"
+
+  - name: voice_pipeline_slos
+    interval: 60s
+    rules:
+      # NFR-001: STT Latency P95 <800ms
+      - alert: STTLatencyHigh
+        expr: histogram_quantile(0.95, stt_provider_latency_seconds) > 0.8
+        for: 10m
+        labels:
+          severity: high
+          slo: NFR-001
+          provider: "{{ $labels.provider }}"
+        annotations:
+          summary: "STT latency P95 >800ms ({{ $labels.provider }})"
+          description: "P95 latency {{ $value | humanizeDuration }} exceeds SLO"
+          runbook_url: "https://docs.autocalyst.internal/slos/nfr-001"
+
+      # NFR-001: TTS Latency P95 <600ms
+      - alert: TTSLatencyHigh
+        expr: histogram_quantile(0.95, tts_synthesis_latency_seconds) > 0.6
+        for: 10m
+        labels:
+          severity: high
+          slo: NFR-001
+        annotations:
+          summary: "TTS synthesis latency P95 >600ms"
+          description: "P95 latency {{ $value | humanizeDuration }} exceeds SLO"
+          runbook_url: "https://docs.autocalyst.internal/slos/nfr-001"
+
+      # TTS Cache Hit Rate <60%
+      - alert: TTSCacheHitRateLow
+        expr: tts_cache_hit_ratio < 0.6
+        for: 30m
+        labels:
+          severity: warning
+          optimization: cost
+        annotations:
+          summary: "TTS cache hit rate <60%"
+          description: "Cache hit rate {{ $value | humanizePercentage }} (Target: ≥60% after 1 week warmup)"
+          runbook_url: "https://docs.autocalyst.internal/optimization/tts-cache"
+
+  - name: dnc_manager
+    interval: 60s
+    rules:
+      # DNC Check Latency P95 <100ms
+      - alert: DNCCheckLatencyHigh
+        expr: histogram_quantile(0.95, dnc_check_latency_seconds) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+          slo: NFR-008
+        annotations:
+          summary: "DNC check latency P95 >100ms"
+          description: "P95 latency {{ $value | humanizeDuration }} exceeds SLO"
+          runbook_url: "https://docs.autocalyst.internal/slos/nfr-008"
+
+      # DNC DB Down
+      - alert: DNCDatabaseDown
+        expr: up{job="dnc-manager"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: dnc-manager
+        annotations:
+          summary: "DNC Manager database unreachable"
+          description: "DNC checks will fall back to Redis cache (TTL 5 min)"
+          runbook_url: "https://docs.autocalyst.internal/runbooks/dnc-db-down"
