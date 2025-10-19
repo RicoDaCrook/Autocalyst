@@ -1,10 +1,10 @@
-﻿"""
+"""
 Autocalyst Conversation Orchestrator (M1)
-Source: docs/tech-spec.md Â§1.1 (Orchestrator Engine)
+Source: docs/tech-spec.md §1.1 (Orchestrator Engine)
 Version: v0.1
 
 Responsibilities:
-- State machine for call flow (PENDING â†’ DIALING â†’ CONNECTED â†’ COMPLETED)
+- State machine for call flow (PENDING → DIALING → CONNECTED → COMPLETED)
 - LLM pipeline orchestration (prompt assembly, streaming)
 - STT/TTS coordination
 - Event emission to Event Store
@@ -138,7 +138,7 @@ async def startup():
     redis_url = os.getenv('REDIS_URL', 'redis://localhost:6379')
     redis_client = await aioredis.from_url(redis_url, decode_responses=True)
 
-    print("âœ… Conversation Orchestrator started - Database pool and Redis client initialized")
+    print("✅ Conversation Orchestrator started - Database pool and Redis client initialized")
 
 
 @app.on_event("shutdown")
@@ -190,7 +190,7 @@ async def start_call(request: StartCallRequest):
             dnc_data = dnc_response.json()
             if dnc_data.get('is_dnc', False):
                 # Phone number is opted out - do NOT call
-                print(f"â›” DNC block: {request.phone_number} (tenant: {request.tenant_id})")
+                print(f"⛔ DNC block: {request.phone_number} (tenant: {request.tenant_id})")
 
                 # Update lead state to DNC
                 async with db_pool.acquire() as conn:
@@ -206,7 +206,7 @@ async def start_call(request: StartCallRequest):
                 )
 
     # 2. Business-hours check (Mo-Fr 08:00-18:00 CET/CEST)
-    # NOTE: Full implementation requires PLZâ†’Bundeslandâ†’Holiday mapping
+    # NOTE: Full implementation requires PLZ→Bundesland→Holiday mapping
     # For M1 skeleton, we use a simplified check
     now_cet = datetime.utcnow() + timedelta(hours=1)  # Simplified: UTC+1 (CET)
     if now_cet.weekday() >= 5:  # Saturday=5, Sunday=6
@@ -272,7 +272,7 @@ async def start_call(request: StartCallRequest):
 
     # 6. TODO: Initiate Twilio call (requires valid credentials)
     # For M1 skeleton, we log the intent
-    print(f"ðŸ“ž Starting call: {call_id} â†’ {request.phone_number} (tenant: {request.tenant_id}, attempt: {request.attempt_number})")
+    print(f"📞 Starting call: {call_id} → {request.phone_number} (tenant: {request.tenant_id}, attempt: {request.attempt_number})")
 
     return StartCallResponse(
         call_id=call_id,
@@ -328,7 +328,7 @@ async def handle_call_connected(call_id: UUID):
             json=event_payload
         )
 
-    print(f"âœ… Call connected: {call_id} (lead: {context.lead_id})")
+    print(f"✅ Call connected: {call_id} (lead: {context.lead_id})")
 
     return {"status": "connected", "call_id": str(call_id), "phase": context.phase}
 
@@ -372,7 +372,7 @@ async def append_transcript(call_id: UUID, role: str, content: str):
     opt_out_keywords = ['opt out', 'remove me', 'unsubscribe', 'stop calling', 'take me off']
     if any(keyword in content.lower() for keyword in opt_out_keywords):
         context.opt_out_detected = True
-        print(f"âš ï¸  Opt-out detected in call {call_id}: '{content}'")
+        print(f"⚠️  Opt-out detected in call {call_id}: '{content}'")
 
     # Update Redis
     await redis_client.setex(cache_key, 3600, context.json())
@@ -417,7 +417,7 @@ async def mark_disclosure_given(call_id: UUID):
             WHERE lead_id = $2
         """, context.disclosure_given_ts, context.lead_id)
 
-    print(f"✅ KI-Disclosure marked for call {call_id} (lead: {context.lead_id})")
+    print(f"? KI-Disclosure marked for call {call_id} (lead: {context.lead_id})")
 
     return {
         "status": "disclosure_given",
@@ -433,8 +433,8 @@ async def handle_booking_intent(call_id: UUID, appointment_slot: datetime):
     TCK-018: Handle booking intent - REQUIRES disclosure_given = True
 
     Enforcement:
-    - If disclosure_given = False → HTTP 400 error
-    - If disclosure_given = True → Proceed with booking
+    - If disclosure_given = False ? HTTP 400 error
+    - If disclosure_given = True ? Proceed with booking
 
     Args:
         call_id: Call ID
@@ -489,14 +489,14 @@ async def handle_booking_intent(call_id: UUID, appointment_slot: datetime):
             "appointment_id": str(appointment_id),
             "appointment_slot": appointment_slot.isoformat(),
             "T_Booking": context.T_Booking.isoformat(),
-            "disclosure_flag": True  # TCK-018: Always true if we reach here
+            "disclosureFlag": True  # TCK-018: Always true if we reach here
         }
         await client.post(
             f"{EVENT_STORE_URL}/api/v1/events/emit",
             json=event_payload
         )
 
-    print(f"📅 Booking created: {appointment_id} for call {call_id} at {appointment_slot.isoformat()}")
+    print(f"?? Booking created: {appointment_id} for call {call_id} at {appointment_slot.isoformat()}")
 
     return {
         "status": "booking_created",
@@ -512,8 +512,8 @@ async def request_handover(call_id: UUID, dealer_id: UUID, context_summary: str)
     TCK-018: Request warm handover - REQUIRES disclosure_given = True
 
     Enforcement:
-    - If disclosure_given = False → HTTP 400 error
-    - If disclosure_given = True → Proceed with handover request
+    - If disclosure_given = False ? HTTP 400 error
+    - If disclosure_given = True ? Proceed with handover request
 
     Args:
         call_id: Call ID
@@ -569,14 +569,14 @@ async def request_handover(call_id: UUID, dealer_id: UUID, context_summary: str)
             "handover_status": "REQUESTED",
             "handover_ts": T_HandoverRequest.isoformat(),
             "dealer_id": str(dealer_id),
-            "disclosure_flag": True  # TCK-018: Always true if we reach here
+            "disclosureFlag": True  # TCK-018: Always true if we reach here
         }
         await client.post(
             f"{EVENT_STORE_URL}/api/v1/events/emit",
             json=event_payload
         )
 
-    print(f"🤝 Handover requested: {handover_id} for call {call_id} to dealer {dealer_id}")
+    print(f"?? Handover requested: {handover_id} for call {call_id} to dealer {dealer_id}")
 
     return {
         "status": "handover_requested",
@@ -688,7 +688,7 @@ async def complete_call(
     # Clean up Redis (keep for 10 min for debugging)
     await redis_client.expire(cache_key, 600)
 
-    print(f"âœ… Call completed: {call_id} â†’ {outcome} (duration: {call_duration_sec}s)")
+    print(f"✅ Call completed: {call_id} → {outcome} (duration: {call_duration_sec}s)")
 
     return {
         "status": "completed",
@@ -701,4 +701,5 @@ async def complete_call(
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)
+
 
