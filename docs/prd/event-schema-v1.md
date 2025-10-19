@@ -47,6 +47,8 @@ date: 2025-10-18
 | `leadIngestionTs` | ISO8601 | ✅ | Lead-Upload-Zeitpunkt | `"2025-10-18T14:00:00.000+02:00"` |
 | `leadTimezone` | String | ✅ | Lead-Zeitzone (CET/CEST MVP) | `"Europe/Berlin"` |
 | `appointment_id` | UUID | ⚠️ | Termin-ID (nur bei CONNECTED_QUALIFIED_BOOKED) | `"appt-001"` |
+| `slot_start` | ISO8601 | ⚠️ | Termin-Start (nur bei Bookings) | `"2025-10-22T10:00:00.000+02:00"` |
+| `slot_end` | ISO8601 | ⚠️ | Termin-Ende (nur bei Bookings) | `"2025-10-22T11:00:00.000+02:00"` |
 | `T(Booking)` | ISO8601 | ⚠️ | Terminbuchungs-Zeitpunkt | `"2025-10-20T10:17:00.000+02:00"` |
 | `T(IcsDelivered)` | ISO8601 | ⚠️ | ICS-Zustellung per E-Mail | `"2025-10-20T10:17:05.123+02:00"` |
 | `T(EventCreated)` | ISO8601 | ⚠️ | Kalender-Event erstellt (Google/MS) | `"2025-10-20T10:17:10.000+02:00"` |
@@ -71,7 +73,7 @@ date: 2025-10-18
 
 | Outcome | Beschreibung | Mandatory Fields | Optional Fields |
 |---------|--------------|------------------|-----------------|
-| `CONNECTED_QUALIFIED_BOOKED` | Gespräch erfolgreich, qualifiziert, Termin gebucht | `T(CallStart)`, `T(FirstConnected)`, `call_duration_sec`, `disclosureFlag`, `appointment_id`, `T(Booking)` | `T(IcsDelivered)`, `T(EventCreated)`, `T(EventAccepted)`, `overrideFlag`, `consentDocumented` |
+| `CONNECTED_QUALIFIED_BOOKED` | Gespräch erfolgreich, qualifiziert, Termin gebucht | `T(CallStart)`, `T(FirstConnected)`, `call_duration_sec`, `disclosureFlag`, `appointment_id`, `slot_start`, `slot_end`, `T(Booking)` | `T(IcsDelivered)`, `T(EventCreated)`, `T(EventAccepted)`, `overrideFlag`, `consentDocumented` |
 | `CONNECTED_QUALIFIED_CALLBACK` | Gespräch erfolgreich, qualifiziert, Lead möchte Rückruf | `T(CallStart)`, `T(FirstConnected)`, `call_duration_sec`, `disclosureFlag` | `handoverStatus`, `handoverTs` |
 | `CONNECTED_DISQUALIFIED` | Gespräch erfolgreich, aber Lead nicht qualifiziert | `T(CallStart)`, `T(FirstConnected)`, `call_duration_sec`, `disclosureFlag` | `transcript_summary` |
 | `VOICEMAIL` | Anrufbeantworter erkannt (AMD) | `T(CallStart)` | — |
@@ -98,7 +100,7 @@ Diese Events sind **kein** Outcome, sondern ergänzende Events im Event-Stream:
 | `CALL_INITIATED` | Dial gestartet (vor RINGING) | `event_id`, `timestamp`, `lead_id`, `T(CallStart)` |
 | `CALL_CONNECTED` | Call beantwortet (vor DISCLOSURE) | `event_id`, `timestamp`, `lead_id`, `T(FirstConnected)` |
 | `DISCLOSURE_GIVEN` | KI-Disclosure abgespielt (TCK-018) | `event_id`, `timestamp`, `lead_id`, `disclosureFlag=true`, `disclosure_given_ts` |
-| `BOOKING_CREATED` | Termin gebucht (FR-011) | `event_id`, `timestamp`, `lead_id`, `appointment_id`, `T(Booking)`, `overrideFlag`, `consentDocumented` |
+| `BOOKING_CREATED` | Termin gebucht (FR-011) | `event_id`, `timestamp`, `lead_id`, `appointment_id`, `slot_start`, `slot_end`, `T(Booking)`, `overrideFlag`, `consentDocumented` |
 | `ICS_DELIVERED` | ICS per E-Mail versandt | `event_id`, `timestamp`, `appointment_id`, `T(IcsDelivered)` |
 | `EVENT_CREATED` | Kalender-Event erstellt (Google/MS) | `event_id`, `timestamp`, `appointment_id`, `provider`, `provider_event_id`, `T(EventCreated)` |
 | `EVENT_ACCEPTED` | Attendee hat zugesagt | `event_id`, `timestamp`, `appointment_id`, `T(EventAccepted)` |
@@ -173,7 +175,7 @@ WHERE outcome IN ('CONNECTED_QUALIFIED_BOOKED', 'CONNECTED_DISQUALIFIED', 'CONNE
 ### 6.5 CR-004: 48h Lead-Time Compliance
 ```sql
 SELECT
-  COUNT(CASE WHEN (T(Booking) >= leadIngestionTs + INTERVAL '48 hours')
+  COUNT(CASE WHEN (slot_start - T(Booking) >= INTERVAL '48 hours')
                   AND overrideFlag = false
         THEN 1 END)
   / COUNT(*)::FLOAT AS compliance_48h
@@ -219,6 +221,8 @@ WHERE outcome = 'OPT_OUT'
   "leadIngestionTs": "2025-10-18T14:00:00.000+02:00",
   "leadTimezone": "Europe/Berlin",
   "appointment_id": "appt-001",
+  "slot_start": "2025-10-22T10:00:00.000+02:00",
+  "slot_end": "2025-10-22T11:00:00.000+02:00",
   "T(Booking)": "2025-10-20T10:17:00.000+02:00",
   "T(IcsDelivered)": "2025-10-20T10:17:05.123+02:00",
   "T(EventCreated)": "2025-10-20T10:17:10.000+02:00",
