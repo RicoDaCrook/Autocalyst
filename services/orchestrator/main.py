@@ -121,6 +121,10 @@ class ConversationContext(BaseModel):
     lead_company: Optional[str] = None
     dealer_name: Optional[str] = None
 
+    # TCK-018: KI-Disclosure tracking
+    disclosure_given: bool = False
+    disclosure_given_ts: Optional[datetime] = None
+
 
 @app.on_event("startup")
 async def startup():
@@ -374,6 +378,213 @@ async def append_transcript(call_id: UUID, role: str, content: str):
     await redis_client.setex(cache_key, 3600, context.json())
 
     return {"status": "appended", "transcript_length": len(context.transcript)}
+
+
+@app.post("/api/v1/calls/{call_id}/disclosure")
+async def mark_disclosure_given(call_id: UUID):
+    """
+    TCK-018: Mark KI-Disclosure as given for this call
+
+    Must be called during DISCLOSURE phase before transitioning to BOOKING/HANDOVER.
+    Orchestrator must enforce 100% disclosure coverage.
+
+    Returns:
+        - disclosure_given: True
+        - disclosure_given_ts: Timestamp when disclosure was given
+    """
+    cache_key = f"call:{call_id}"
+    context_json = await redis_client.get(cache_key)
+
+    if not context_json:
+        raise HTTPException(status_code=404, detail=f"Call {call_id} not found")
+
+    context = ConversationContext.parse_raw(context_json)
+
+    # Mark disclosure as given
+    context.disclosure_given = True
+    context.disclosure_given_ts = datetime.utcnow()
+    context.phase = ConversationPhase.QUALIFICATION  # Auto-advance to next phase
+
+    # Update Redis
+    await redis_client.setex(cache_key, 3600, context.json())
+
+    # Update lead record
+    async with db_pool.acquire() as conn:
+        await conn.execute(f"SET app.current_tenant_id = '{context.tenant_id}'")
+        await conn.execute("""
+            UPDATE leads
+            SET disclosure_given_ts = $1, updated_at = NOW()
+            WHERE lead_id = $2
+        """, context.disclosure_given_ts, context.lead_id)
+
+    print(f"✅ KI-Disclosure marked for call {call_id} (lead: {context.lead_id})")
+
+    return {
+        "status": "disclosure_given",
+        "call_id": str(call_id),
+        "disclosure_given_ts": context.disclosure_given_ts.isoformat(),
+        "next_phase": context.phase
+    }
+
+
+@app.post("/api/v1/calls/{call_id}/booking")
+async def handle_booking_intent(call_id: UUID, appointment_slot: datetime):
+    """
+    TCK-018: Handle booking intent - REQUIRES disclosure_given = True
+
+    Enforcement:
+    - If disclosure_given = False → HTTP 400 error
+    - If disclosure_given = True → Proceed with booking
+
+    Args:
+        call_id: Call ID
+        appointment_slot: Requested appointment datetime
+
+    Returns:
+        - appointment_id: UUID
+        - appointment_slot: datetime
+    """
+    cache_key = f"call:{call_id}"
+    context_json = await redis_client.get(cache_key)
+
+    if not context_json:
+        raise HTTPException(status_code=404, detail=f"Call {call_id} not found")
+
+    context = ConversationContext.parse_raw(context_json)
+
+    # TCK-018: Enforce disclosure before booking
+    if not context.disclosure_given:
+        raise HTTPException(
+            status_code=400,
+            detail="KI-Disclosure not given. Cannot proceed with booking. (TCK-018 enforcement)"
+        )
+
+    # Generate appointment ID
+    appointment_id = uuid4()
+
+    # Update context
+    context.booking_intent_detected = True
+    context.T_Booking = datetime.utcnow()
+    context.phase = ConversationPhase.CONFIRMATION
+
+    # Update Redis
+    await redis_client.setex(cache_key, 3600, context.json())
+
+    # Update lead record
+    async with db_pool.acquire() as conn:
+        await conn.execute(f"SET app.current_tenant_id = '{context.tenant_id}'")
+        await conn.execute("""
+            UPDATE leads
+            SET updated_at = NOW()
+            WHERE lead_id = $1
+        """, context.lead_id)
+
+    # Emit booking event
+    async with httpx.AsyncClient() as client:
+        event_payload = {
+            "tenant_id": str(context.tenant_id),
+            "lead_id": str(context.lead_id),
+            "campaign_id": str(context.campaign_id),
+            "phone_number": context.phone_number,
+            "appointment_id": str(appointment_id),
+            "appointment_slot": appointment_slot.isoformat(),
+            "T_Booking": context.T_Booking.isoformat(),
+            "disclosure_flag": True  # TCK-018: Always true if we reach here
+        }
+        await client.post(
+            f"{EVENT_STORE_URL}/api/v1/events/emit",
+            json=event_payload
+        )
+
+    print(f"📅 Booking created: {appointment_id} for call {call_id} at {appointment_slot.isoformat()}")
+
+    return {
+        "status": "booking_created",
+        "appointment_id": str(appointment_id),
+        "appointment_slot": appointment_slot.isoformat(),
+        "call_id": str(call_id)
+    }
+
+
+@app.post("/api/v1/calls/{call_id}/handover")
+async def request_handover(call_id: UUID, dealer_id: UUID, context_summary: str):
+    """
+    TCK-018: Request warm handover - REQUIRES disclosure_given = True
+
+    Enforcement:
+    - If disclosure_given = False → HTTP 400 error
+    - If disclosure_given = True → Proceed with handover request
+
+    Args:
+        call_id: Call ID
+        dealer_id: Target dealer/SDR/BDR UUID
+        context_summary: Summary of conversation for handover
+
+    Returns:
+        - handover_id: UUID
+        - handover_status: 'REQUESTED'
+    """
+    cache_key = f"call:{call_id}"
+    context_json = await redis_client.get(cache_key)
+
+    if not context_json:
+        raise HTTPException(status_code=404, detail=f"Call {call_id} not found")
+
+    context = ConversationContext.parse_raw(context_json)
+
+    # TCK-018: Enforce disclosure before handover
+    if not context.disclosure_given:
+        raise HTTPException(
+            status_code=400,
+            detail="KI-Disclosure not given. Cannot proceed with handover. (TCK-018 enforcement)"
+        )
+
+    # Create handover record
+    handover_id = uuid4()
+    T_HandoverRequest = datetime.utcnow()
+
+    async with db_pool.acquire() as conn:
+        await conn.execute(f"SET app.current_tenant_id = '{context.tenant_id}'")
+        await conn.execute("""
+            INSERT INTO handovers (
+                handover_id, tenant_id, lead_id, dealer_id,
+                handover_status, T_HandoverRequest, context, created_at, updated_at
+            ) VALUES ($1, $2, $3, $4, 'REQUESTED', $5, $6, $5, $5)
+        """, handover_id, context.tenant_id, context.lead_id, dealer_id, T_HandoverRequest, context_summary)
+
+    # Update context
+    context.handover_requested = True
+    context.phase = ConversationPhase.HANDOVER
+
+    # Update Redis
+    await redis_client.setex(cache_key, 3600, context.json())
+
+    # Emit handover event
+    async with httpx.AsyncClient() as client:
+        event_payload = {
+            "tenant_id": str(context.tenant_id),
+            "lead_id": str(context.lead_id),
+            "campaign_id": str(context.campaign_id),
+            "phone_number": context.phone_number,
+            "handover_status": "REQUESTED",
+            "handover_ts": T_HandoverRequest.isoformat(),
+            "dealer_id": str(dealer_id),
+            "disclosure_flag": True  # TCK-018: Always true if we reach here
+        }
+        await client.post(
+            f"{EVENT_STORE_URL}/api/v1/events/emit",
+            json=event_payload
+        )
+
+    print(f"🤝 Handover requested: {handover_id} for call {call_id} to dealer {dealer_id}")
+
+    return {
+        "status": "handover_requested",
+        "handover_id": str(handover_id),
+        "handover_status": "REQUESTED",
+        "call_id": str(call_id),
+        "dealer_id": str(dealer_id)
+    }
 
 
 @app.post("/api/v1/calls/{call_id}/complete")

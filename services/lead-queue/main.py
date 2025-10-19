@@ -23,6 +23,7 @@ import redis.asyncio as aioredis
 import httpx
 import os
 import random
+from zoneinfo import ZoneInfo
 
 app = FastAPI(title="Autocalyst Lead Queue Manager", version="0.1.0")
 
@@ -306,9 +307,9 @@ async def schedule_retry(lead_id: UUID, tenant_id: UUID, current_attempt: int):
 
     scheduled_ts = datetime.utcnow() + total_delay
 
-    # Adjust to business hours (Mo-Fr 08:00-18:00)
+    # TCK-015, TCK-016: Adjust to business hours (Mo-Fr 08:00-18:00) + holidays
     # If scheduled_ts falls outside business hours, move to next business day 08:00
-    scheduled_ts = _adjust_to_business_hours(scheduled_ts)
+    scheduled_ts = await _adjust_to_business_hours(scheduled_ts, tenant_id)
 
     # Update lead state to PENDING (will be moved to QUEUED at scheduled_ts)
     async with db_pool.acquire() as conn:
@@ -333,37 +334,103 @@ async def schedule_retry(lead_id: UUID, tenant_id: UUID, current_attempt: int):
     }
 
 
-def _adjust_to_business_hours(dt: datetime) -> datetime:
+async def _adjust_to_business_hours(dt: datetime, tenant_id: UUID) -> datetime:
     """
-    Adjust timestamp to business hours (Mo-Fr 08:00-18:00 CET)
+    TCK-015, TCK-016: Adjust timestamp to business hours with proper timezone + holiday handling
 
     If dt falls outside business hours:
-    - If weekend â†’ Move to Monday 08:00
-    - If before 08:00 â†’ Move to same day 08:00
-    - If after 18:00 â†’ Move to next day 08:00
+    - If weekend â†' Move to Monday 08:00
+    - If before 08:00 â†' Move to same day 08:00
+    - If after 18:00 â†' Move to next day 08:00
+    - If German holiday (tenant.holiday_state) â†' Move to next business day
 
-    TODO: Implement PLZâ†’Bundeslandâ†’Holiday mapping for German holidays
+    Args:
+        dt: UTC datetime to adjust
+        tenant_id: Tenant ID for holiday_state lookup
+
+    Returns:
+        Adjusted UTC datetime within business hours
     """
-    # Convert to CET (simplified: UTC+1)
-    dt_cet = dt + timedelta(hours=1)
+    # Fetch tenant settings (business hours + holiday_state)
+    async with db_pool.acquire() as conn:
+        tenant = await conn.fetchrow("""
+            SELECT business_hour_start, business_hour_end, timezone, holiday_state
+            FROM tenants
+            WHERE tenant_id = $1
+        """, tenant_id)
 
-    # Check if weekend
-    while dt_cet.weekday() >= 5:  # Saturday=5, Sunday=6
-        dt_cet += timedelta(days=1)
-        dt_cet = dt_cet.replace(hour=BUSINESS_HOUR_START, minute=0, second=0, microsecond=0)
+        if not tenant:
+            # Fallback to defaults if tenant not found
+            tz = ZoneInfo('Europe/Berlin')
+            hour_start = BUSINESS_HOUR_START
+            hour_end = BUSINESS_HOUR_END
+            holiday_state = None
+        else:
+            tz = ZoneInfo(tenant['timezone'])
+            hour_start = tenant['business_hour_start']
+            hour_end = tenant['business_hour_end']
+            holiday_state = tenant['holiday_state']
 
-    # Check if outside business hours
-    if dt_cet.hour < BUSINESS_HOUR_START:
-        dt_cet = dt_cet.replace(hour=BUSINESS_HOUR_START, minute=0, second=0, microsecond=0)
-    elif dt_cet.hour >= BUSINESS_HOUR_END:
-        dt_cet += timedelta(days=1)
-        dt_cet = dt_cet.replace(hour=BUSINESS_HOUR_START, minute=0, second=0, microsecond=0)
-        # Check if new day is weekend
-        while dt_cet.weekday() >= 5:
-            dt_cet += timedelta(days=1)
+        # Convert to tenant timezone (CET/CEST aware)
+        dt_local = dt.astimezone(tz)
 
-    # Convert back to UTC
-    return dt_cet - timedelta(hours=1)
+        # Check if weekend
+        while dt_local.weekday() >= 5:  # Saturday=5, Sunday=6
+            dt_local += timedelta(days=1)
+            dt_local = dt_local.replace(hour=hour_start, minute=0, second=0, microsecond=0)
+
+        # TCK-016: Check if German holiday
+        if holiday_state:
+            while await _is_german_holiday(dt_local.date(), holiday_state, conn):
+                dt_local += timedelta(days=1)
+                dt_local = dt_local.replace(hour=hour_start, minute=0, second=0, microsecond=0)
+                # Recheck if landed on weekend after holiday skip
+                while dt_local.weekday() >= 5:
+                    dt_local += timedelta(days=1)
+
+        # Check if outside business hours
+        if dt_local.hour < hour_start:
+            dt_local = dt_local.replace(hour=hour_start, minute=0, second=0, microsecond=0)
+        elif dt_local.hour >= hour_end:
+            dt_local += timedelta(days=1)
+            dt_local = dt_local.replace(hour=hour_start, minute=0, second=0, microsecond=0)
+            # Recheck weekend/holiday after moving to next day
+            while dt_local.weekday() >= 5:
+                dt_local += timedelta(days=1)
+            if holiday_state:
+                while await _is_german_holiday(dt_local.date(), holiday_state, conn):
+                    dt_local += timedelta(days=1)
+                    dt_local = dt_local.replace(hour=hour_start, minute=0, second=0, microsecond=0)
+                    while dt_local.weekday() >= 5:
+                        dt_local += timedelta(days=1)
+
+        # Convert back to UTC
+        return dt_local.astimezone(ZoneInfo('UTC')).replace(tzinfo=None)
+
+
+async def _is_german_holiday(date, holiday_state: str, conn) -> bool:
+    """
+    TCK-016: Check if date is a German public holiday for given Bundesland
+
+    Args:
+        date: Date to check
+        holiday_state: DE Bundesland code (e.g., 'NW', 'BY')
+        conn: Database connection
+
+    Returns:
+        True if date is a holiday in the given state
+    """
+    if not holiday_state:
+        return False
+
+    result = await conn.fetchval("""
+        SELECT EXISTS(
+            SELECT 1 FROM german_holidays
+            WHERE holiday_date = $1 AND holiday_state = $2
+        )
+    """, date, holiday_state)
+
+    return result
 
 
 @app.get("/api/v1/queue/stats")

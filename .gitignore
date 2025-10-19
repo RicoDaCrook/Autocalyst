@@ -9,3 +9,8 @@ Desktop/
 Thumbs.db
 *.log
 
+.env
+__pycache__/
+services/lead-queue/__pycache__/
+services/orchestrator/__pycache__/
+tests/__pycache__/
