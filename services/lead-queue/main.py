@@ -1,14 +1,14 @@
-﻿"""
+"""
 Autocalyst Lead Queue Manager (M1)
-Source: docs/tech-spec.md Â§1.3 (Lead Queue Manager)
+Source: docs/tech-spec.md §1.3 (Lead Queue Manager)
 Version: v0.1
 
 Responsibilities:
 - Lead ingestion and deduplication
 - DNC check (100% pre-call coverage, CR-002)
 - Business-hours gate (Mo-Fr 08:00-18:00, NFR-003)
-- Retry scheduling (T+3-4h, T+48h with Â±15min jitter)
-- Lead state management (PENDING â†’ QUEUED â†’ DIALING)
+- Retry scheduling (T+3-4h, T+48h with ±15min jitter)
+- Lead state management (PENDING → QUEUED → DIALING)
 - Campaign priority queue
 """
 
@@ -97,7 +97,7 @@ async def startup():
     redis_url = os.getenv('REDIS_URL', 'redis://localhost:6379')
     redis_client = await aioredis.from_url(redis_url, decode_responses=True)
 
-    print("âœ… Lead Queue Manager started - Database pool and Redis client initialized")
+    print("✅ Lead Queue Manager started - Database pool and Redis client initialized")
 
 
 @app.on_event("shutdown")
@@ -147,7 +147,7 @@ async def ingest_lead(request: IngestLeadRequest, background_tasks: BackgroundTa
         if dnc_response.status_code == 200:
             dnc_data = dnc_response.json()
             if dnc_data.get('is_dnc', False):
-                print(f"â›” DNC block during ingestion: {request.phone_number} (tenant: {request.tenant_id})")
+                print(f"⛔ DNC block during ingestion: {request.phone_number} (tenant: {request.tenant_id})")
                 raise HTTPException(
                     status_code=403,
                     detail=f"Phone number {request.phone_number} is on DNC list (opted out: {dnc_data.get('opted_out_at')})"
@@ -163,7 +163,7 @@ async def ingest_lead(request: IngestLeadRequest, background_tasks: BackgroundTa
         """, request.tenant_id, request.phone_number, request.company)
 
         if existing_lead:
-            print(f"âš ï¸  Duplicate lead detected: {request.phone_number} (existing lead_id: {existing_lead['lead_id']})")
+            print(f"⚠️  Duplicate lead detected: {request.phone_number} (existing lead_id: {existing_lead['lead_id']})")
             return IngestLeadResponse(
                 lead_id=existing_lead['lead_id'],
                 state=existing_lead['state'],
@@ -185,7 +185,7 @@ async def ingest_lead(request: IngestLeadRequest, background_tasks: BackgroundTa
             request.first_name, request.last_name, request.company, request.postal_code, request.email,
             lead_ingestion_ts)
 
-    print(f"âœ… Lead ingested: {lead_id} â†’ {request.phone_number} (tenant: {request.tenant_id})")
+    print(f"✅ Lead ingested: {lead_id} → {request.phone_number} (tenant: {request.tenant_id})")
 
     # 4. Background task: Check if business hours and move to QUEUED
     background_tasks.add_task(process_lead_to_queue, lead_id, request.tenant_id)
@@ -204,25 +204,25 @@ async def process_lead_to_queue(lead_id: UUID, tenant_id: UUID):
 
     Checks:
     - Current time is within business hours (Mo-Fr 08:00-18:00 CET)
-    - If yes â†’ Update state to QUEUED
-    - If no â†’ Schedule for next business day 08:00
+    - If yes → Update state to QUEUED
+    - If no → Schedule for next business day 08:00
     """
     # Simplified business-hours check (NFR-003)
-    # TODO: Implement PLZâ†’Bundeslandâ†’Holiday mapping
+    # TODO: Implement PLZ→Bundesland→Holiday mapping
     now_cet = datetime.utcnow() + timedelta(hours=1)  # Simplified: UTC+1
 
     if now_cet.weekday() < 5 and BUSINESS_HOUR_START <= now_cet.hour < BUSINESS_HOUR_END:
-        # Within business hours â†’ Move to QUEUED
+        # Within business hours → Move to QUEUED
         async with db_pool.acquire() as conn:
             await conn.execute(f"SET app.current_tenant_id = '{tenant_id}'")
             await conn.execute("""
                 UPDATE leads SET state = 'QUEUED', updated_at = NOW()
                 WHERE lead_id = $1
             """, lead_id)
-        print(f"âœ… Lead moved to QUEUED: {lead_id}")
+        print(f"✅ Lead moved to QUEUED: {lead_id}")
     else:
-        # Outside business hours â†’ Schedule for next day 08:00
-        print(f"â° Lead {lead_id} scheduled for next business day (outside business hours)")
+        # Outside business hours → Schedule for next day 08:00
+        print(f"⏰ Lead {lead_id} scheduled for next business day (outside business hours)")
         # TODO: Implement scheduler (Redis Sorted Set with scheduled_ts as score)
 
 
@@ -281,8 +281,8 @@ async def schedule_retry(lead_id: UUID, tenant_id: UUID, current_attempt: int):
     Schedule retry for lead based on attempt number
 
     Retry cadence (PRD-konform):
-    - Attempt 1 â†’ 2: T+3-4h (Â±15 min jitter)
-    - Attempt 2 â†’ 3: T+48h (Â±15 min jitter)
+    - Attempt 1 → 2: T+3-4h (±15 min jitter)
+    - Attempt 2 → 3: T+48h (±15 min jitter)
 
     Returns:
         - scheduled_ts: When the retry will occur
@@ -295,13 +295,13 @@ async def schedule_retry(lead_id: UUID, tenant_id: UUID, current_attempt: int):
 
     # Calculate retry delay
     if current_attempt == 1:
-        # Attempt 1 â†’ 2: T+3-4h
+        # Attempt 1 → 2: T+3-4h
         base_hours = random.uniform(RETRY_1_TO_2_MIN_HOURS, RETRY_1_TO_2_MAX_HOURS)
     else:
-        # Attempt 2 â†’ 3: T+48h
+        # Attempt 2 → 3: T+48h
         base_hours = RETRY_2_TO_3_HOURS
 
-    # Add jitter (Â±15 min)
+    # Add jitter (±15 min)
     jitter_minutes = random.uniform(-RETRY_JITTER_MINUTES, RETRY_JITTER_MINUTES)
     total_delay = timedelta(hours=base_hours, minutes=jitter_minutes)
 
@@ -325,7 +325,7 @@ async def schedule_retry(lead_id: UUID, tenant_id: UUID, current_attempt: int):
         {str(lead_id): scheduled_ts.timestamp()}
     )
 
-    print(f"â° Retry scheduled: {lead_id} â†’ attempt {current_attempt + 1} at {scheduled_ts.isoformat()}")
+    print(f"⏰ Retry scheduled: {lead_id} → attempt {current_attempt + 1} at {scheduled_ts.isoformat()}")
 
     return {
         "lead_id": str(lead_id),
@@ -339,10 +339,10 @@ async def _adjust_to_business_hours(dt: datetime, tenant_id: UUID) -> datetime:
     TCK-015, TCK-016: Adjust timestamp to business hours with proper timezone + holiday handling
 
     If dt falls outside business hours:
-    - If weekend â†' Move to Monday 08:00
-    - If before 08:00 â†' Move to same day 08:00
-    - If after 18:00 â†' Move to next day 08:00
-    - If German holiday (tenant.holiday_state) â†' Move to next business day
+    - If weekend �' Move to Monday 08:00
+    - If before 08:00 �' Move to same day 08:00
+    - If after 18:00 �' Move to next day 08:00
+    - If German holiday (tenant.holiday_state) �' Move to next business day
 
     Args:
         dt: UTC datetime to adjust
@@ -425,7 +425,7 @@ async def _is_german_holiday(date, holiday_state: str, conn) -> bool:
 
     result = await conn.fetchval("""
         SELECT EXISTS(
-            SELECT 1 FROM german_holidays
+            SELECT 1 FROM public_holidays
             WHERE holiday_date = $1 AND holiday_state = $2
         )
     """, date, holiday_state)
@@ -469,4 +469,5 @@ async def get_queue_stats(tenant_id: UUID) -> QueueStatsResponse:
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)
+
 
